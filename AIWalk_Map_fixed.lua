@@ -165,7 +165,7 @@ modes.cfg = { -- chỉnh trong tab "Kiểu"
 	mapRoof = "auto", mapPlayers = true, mapX = 1, mapY = 0, infoX = false, infoY = false, fpsX = 0.5, fpsY = 0, panelX = 12, panelY = 60,
 	mapShape = "square", mapTheme = 1, mapShade = false, mapInfo = true,
 	useOn = false, useName = "", useWhen = "npc", useDelay = 600, useRange = 12, useEquip = true, useFace = true, useStow = false,
-	mapNpc = true, mapTeamColor = false, mapDot = 100, mapColorPlayer = 0xFF4646, mapColorNpc = 0xFFC446, mapColorMe = 0xFFFFFF,
+	mapTap = false, mapButtons = true, mapTrail = true, mapDeath = true, marks = {}, mapNpc = true, mapTeamColor = false, mapDot = 100, mapColorPlayer = 0xFF4646, mapColorNpc = 0xFFC446, mapColorMe = 0xFFFFFF,
 	lang = "vi", uiScale = 100, uiAlpha = 0, uiLock = false, uiMini = false, uiFps = false,
 }
 -- câu trả lời mặc định: { mã lệnh, tên hiện trong bảng, các câu cách nhau bằng | }
@@ -3517,7 +3517,9 @@ local loadTalk
 			power.Text, power.BackgroundColor3 = toggle.Text, on and RED or ACCENT
 		end
 		toggle:GetPropertyChangedSignal("Text"):Connect(sync)
-		status:GetPropertyChangedSignal("Text"):Connect(function() info.Text = status.Text end)
+		status:GetPropertyChangedSignal("Text"):Connect(function()
+			if status.Text ~= status:GetAttribute("shown") then info.Text = status.Text end -- lấy chữ gốc, để còn dịch lại được
+		end)
 		power.Activated:Connect(function() modes.setRunning(toggle.Text ~= "BOT: true") end)
 		sync()
 	end
@@ -3526,10 +3528,15 @@ local loadTalk
 		local page = new("ScrollingFrame", {
 			Position = UDim2.fromOffset(0, 56), Size = UDim2.new(1, 0, 1, -60),
 			BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false,
-			ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollBarThickness = 4, CanvasSize = UDim2.new(),
 		}, frame)
-		new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+		local layout = new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, page)
 		new("UIPadding", { PaddingLeft = UDim.new(0, 8) }, page)
+		local function fit() -- bảng bị thu nhỏ (UIScale) vẫn cuộn được tới cuối
+			page.CanvasSize = UDim2.fromOffset(0, layout.AbsoluteContentSize.Y / math.max(scale.Scale, 0.1) + 12)
+		end
+		layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(fit)
+		scale:GetPropertyChangedSignal("Scale"):Connect(fit)
 		return page
 	end
 	local kindPage, talkPage, cmdPage, mapPage = scrollPage(), scrollPage(), scrollPage(), scrollPage()
@@ -3557,7 +3564,7 @@ local loadTalk
 		for i, tab in tabs do tab.BackgroundColor3 = i == index and ACCENT or FIELD end
 	end
 	local tabX = 3
-	for _, tab in { { "Di chuyển", 50, 1 }, { "Obby", 30, 8 }, { "Kiểu", 26, 2 }, { "Talk", 26, 3 }, { "Lệnh", 28, 4 }, { "Map", 26, 5 }, { "Tool", 26, 6 } } do
+	for _, tab in { { "Di chuyển", 48, 1 }, { "Obby", 30, 8 }, { "Kiểu", 29, 2 }, { "Talk", 26, 3 }, { "Lệnh", 29, 4 }, { "Map", 26, 5 }, { "Tool", 26, 6 } } do
 		local index = tab[3]
 		tabs[index] = button(frame, tab[1], UDim2.fromOffset(tabX, 31), UDim2.fromOffset(tab[2], 22), FIELD,
 			function() showTab(index) end)
@@ -4368,6 +4375,9 @@ local loadTalk
 			if model and model ~= workspace and model:IsA("Model") then npcs[model] = true end
 		end
 		workspace.DescendantAdded:Connect(addNpc)
+		workspace.DescendantRemoving:Connect(function(o) -- NPC biến mất thì quên luôn, khỏi phình bộ nhớ
+			if o:IsA("Humanoid") and o.Parent then npcs[o.Parent] = nil end
+		end)
 		task.spawn(function()
 			for i, o in workspace:GetDescendants() do
 				addNpc(o)
@@ -4515,11 +4525,14 @@ local loadTalk
 			if key ~= zoneKey then zoneKey, cursor = key, 1 end -- vào/ra nhà: load lại từ giữa
 		end
 
+		local lastI, lastJ = 0, 0
 		local function scanStep(pos, hasBody)
 			local speed = cfg.mapSpeed
 			local quota, budget = speed * 20, 0.001 + speed / 100 * 0.007
 			local ci, cj = math.floor(pos.X / spp), math.floor(pos.Z / spp)
 			local skyY = pos.Y + 600
+			if math.abs(ci - lastI) + math.abs(cj - lastJ) > N // 4 then cursor = 1 end -- vừa dịch chuyển xa
+			lastI, lastJ = ci, cj
 			local start, done, total = os.clock(), 0, #spiral
 			for checked = 1, math.min(total, 3000) do
 				local o = spiral[cursor]
@@ -4566,12 +4579,16 @@ local loadTalk
 		end
 
 		local side, editing = 100, false
+		local bigMap = false
+		local viewI, viewJ = 0, 0 -- ô góc trên trái đang vẽ
 		local MARGIN = 12
 		local function layout()
 			local W, H = mapGui.AbsoluteSize.X, mapGui.AbsoluteSize.Y
-			side = math.max(math.floor(math.min(W - MARGIN * 2, H - MARGIN * 2) * cfg.mapSize / 100), 4)
-			local left = MARGIN + cfg.mapX * math.max(W - side - MARGIN * 2, 0)
-			local top = MARGIN + cfg.mapY * math.max(H - side - MARGIN * 2, 0)
+			local big = bigMap and not editing
+			mapGui.DisplayOrder = big and 5 or -1 -- map lớn thì nằm trên bảng
+			side = math.max(math.floor(math.min(W - MARGIN * 2, H - MARGIN * 2) * (big and 88 or cfg.mapSize) / 100), 4)
+			local left = MARGIN + (big and 0.5 or cfg.mapX) * math.max(W - side - MARGIN * 2, 0)
+			local top = MARGIN + (big and 0.5 or cfg.mapY) * math.max(H - side - MARGIN * 2, 0)
 			holder.Size = UDim2.fromOffset(side, side)
 			holder.Position = UDim2.fromOffset(left, top)
 
@@ -4585,13 +4602,97 @@ local loadTalk
 			local width = math.clamp(side, 160, 230)
 			infoBar.Visible = cfg.mapInfo
 			infoBar.Size = UDim2.fromOffset(width, 22)
-			if cfg.infoX then -- đã kéo riêng
+			if cfg.infoX and not big then -- đã kéo riêng
 				infoBar.Position = UDim2.fromOffset(cfg.infoX * math.max(W - width, 0), cfg.infoY * math.max(H - 22, 0))
 			else -- bám theo map: dưới, hết chỗ thì lên trên
 				local y = top + side + 4
 				if y + 22 > H then y = top >= 36 and top - 36 or top + side - 30 end
 				infoBar.Position = UDim2.fromOffset(math.clamp(left + side / 2 - width / 2, 0, math.max(W - width, 0)), y)
 			end
+		end
+
+		local trail, trailDots, badges = {}, {}, {}
+		local deathAt, diedAt = nil, 0
+		;(function()
+			local function watch(char)
+				local hum = char:WaitForChild("Humanoid", 10)
+				if not hum then return end
+				hum.Died:Connect(function()
+					local root = char:FindFirstChild("HumanoidRootPart")
+					if root then deathAt, diedAt = root.Position, os.clock() end
+				end)
+			end
+			player.CharacterAdded:Connect(watch)
+			if player.Character then task.spawn(watch, player.Character) end
+
+			RunService.Heartbeat:Connect(function()
+				local _, _, root = getBody()
+				if not root then return end
+				local at = root.Position
+				local last = trail[#trail]
+				local moved = last and (at - last).Magnitude
+				if not last or moved > 4 then
+					if moved and moved > 60 then table.clear(trail) end -- dịch chuyển thì vẽ vệt mới
+					table.insert(trail, at)
+					if #trail > 50 then table.remove(trail, 1) end
+				end
+				if deathAt and os.clock() - diedAt > 5 and (at - deathAt).Magnitude < 6 then deathAt = nil end -- đã quay lại
+			end)
+		end)()
+
+		local function drawExtras(i0, j0, size)
+			local test = shapeTest()
+			local function put(o, at, toEdge) -- toEdge: ở ngoài map thì ghim vào mép để biết hướng
+				local x, y = (at.X / spp - i0) / N * 2 - 1, (at.Z / spp - j0) / N * 2 - 1
+				local k = 1
+				if toEdge then
+					k = math.min(1, 0.9 / math.max(math.abs(x), math.abs(y), 0.001))
+					while k > 0.02 and not test(x * k / 0.9, y * k / 0.9) do k *= 0.95 end
+				end
+				o.Position = UDim2.fromScale((x * k + 1) / 2, (y * k + 1) / 2)
+				o.Visible = toEdge or (math.abs(x) <= 0.94 and math.abs(y) <= 0.94 and test(x / 0.94, y / 0.94))
+			end
+
+			local count = cfg.mapTrail and #trail or 0
+			for i = 1, math.max(count, #trailDots) do
+				local d = trailDots[i]
+				if i > count then
+					d.Visible = false
+				else
+					if not d then
+						d = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0, ZIndex = 2, BackgroundColor3 = Color3.new(1, 1, 1) }, canvas)
+						new("UICorner", { CornerRadius = UDim.new(1, 0) }, d)
+						trailDots[i] = d
+					end
+					d.Size = UDim2.fromOffset(math.max(size * 0.45, 2), math.max(size * 0.45, 2))
+					d.BackgroundTransparency = 0.85 - 0.6 * i / count -- càng mới càng rõ
+					put(d, trail[i])
+				end
+			end
+
+			local used = 0
+			local function badge(at, text, color)
+				used += 1
+				local b = badges[used]
+				if not b then
+					b = new("TextLabel", { AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0, ZIndex = 6, TextScaled = true,
+						Font = Enum.Font.GothamBlack, TextColor3 = Color3.new(0, 0, 0) }, canvas)
+					new("UICorner", { CornerRadius = UDim.new(1, 0) }, b)
+					badges[used] = b
+				end
+				b.Text, b.BackgroundColor3 = text, color
+				b.Size = UDim2.fromOffset(math.max(size * 1.8, 8), math.max(size * 1.8, 8))
+				put(b, at, true)
+			end
+			local number = 0
+			for _, mark in cfg.marks do
+				if mark.place == game.PlaceId then
+					number += 1
+					badge(Vector3.new(mark.x, mark.y, mark.z), tostring(number), Color3.fromRGB(120, 255, 140))
+				end
+			end
+			if cfg.mapDeath and deathAt then badge(deathAt, "✕", Color3.fromRGB(255, 80, 80)) end
+			for i = used + 1, #badges do badges[i].Visible = false end
 		end
 
 		local function render(pos, look)
@@ -4601,6 +4702,7 @@ local loadTalk
 
 			local ci, cj = math.floor(pos.X / spp), math.floor(pos.Z / spp)
 			local i0, j0 = ci - N // 2, cj - N // 2
+			viewI, viewJ = i0, j0
 			for j = 0, N - 1 do
 				local row, changed = rows[j], false
 				for i = 0, N - 1 do
@@ -4684,6 +4786,10 @@ local loadTalk
 					if part then dot(model, part.Position, color, 3) end
 				end
 			end
+			drawExtras(i0, j0, size)
+			if modes.walkTo then -- điểm đang đi tới
+				dot("goal", modes.walkTo, Color3.fromRGB(56, 230, 255), 4)
+			end
 			for key, d in dots do
 				if not shown[key] then
 					d:Destroy()
@@ -4709,6 +4815,75 @@ local loadTalk
 				render(pos, look)
 			end
 		end)
+
+		---- thông báo nổi giữa màn hình
+		;(function()
+			local box = new("TextLabel", {
+				AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 30), Size = UDim2.fromOffset(250, 28),
+				BackgroundColor3 = BG, BackgroundTransparency = 0.1, BorderSizePixel = 0, TextColor3 = TEXT,
+				Font = Enum.Font.GothamBold, TextSize = 12, Visible = false, ZIndex = 20, Text = "",
+			}, gui)
+			round(box, 10)
+			new("UIStroke", { Color = ACCENT, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
+			local latest = 0
+			function modes.toast(text)
+				latest += 1
+				local mine = latest
+				box.Text, box.Visible = text, true
+				task.delay(2.5, function()
+					if mine == latest then box.Visible = false end
+				end)
+			end
+		end)()
+
+		---- chạm map để bot đi tới đó
+		;(function()
+			local tapper = new("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 8, Visible = false }, holder)
+			local began, from, at = nil, nil, 0
+
+			function modes.walkPoint(goal) -- cho bot đi tới một điểm trên sàn
+				if not running then
+					modes.toast("Bật BOT trước đã")
+				elseif not canMove() then
+					modes.toast("Di chuyển đang false")
+				elseif not goal or hazardAt(goal) then
+					modes.toast("Chỗ đó không đi tới được")
+				else
+					modes.set("stay")
+					modes.walkTo, modes.walkUntil = goal, os.clock() + 60
+					modes.toast("Đang đi tới điểm")
+				end
+			end
+			local function walkTo(point)
+				local u = (point.X - holder.AbsolutePosition.X) / math.max(holder.AbsoluteSize.X, 1)
+				local v = (point.Y - holder.AbsolutePosition.Y) / math.max(holder.AbsoluteSize.Y, 1)
+				local column, line = math.floor(u * N), math.floor(v * N)
+				local stack = modes.mapStack
+				if stack and stack.Visible then -- chạm trúng nút zoom thì thôi
+					local d = Vector2.new(point.X, point.Y) - stack.AbsolutePosition
+					if d.X >= 0 and d.Y >= 0 and d.X <= stack.AbsoluteSize.X and d.Y <= stack.AbsoluteSize.Y then return end
+				end
+				if not (mask[line] and mask[line][column] == 3) then return end -- chạm vào viền / ngoài khung
+				local i, j = viewI + column, viewJ + line
+				local e = cache[i * 1048576 + j]
+				modes.walkPoint(e and e.h and Vector3.new((i + 0.5) * spp, e.h, (j + 0.5) * spp))
+			end
+
+			tapper.InputBegan:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					began, from, at = input, input.Position, os.clock()
+				end
+			end)
+			tapper.InputEnded:Connect(function(input)
+				if input ~= began and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+				-- chỉ tính chạm nhanh, vuốt ngang qua map thì bỏ
+				if from and os.clock() - at < 0.5 and (input.Position - from).Magnitude < 10 then walkTo(input.Position) end
+				began, from = nil, nil
+			end)
+			RunService.Heartbeat:Connect(function()
+				tapper.Visible = (cfg.mapTap == true or bigMap) and not editing -- map lớn thì luôn chạm được
+			end)
+		end)()
 
 		---- giao diện cài đặt
 		currentPage, order = mapPage, 0
@@ -4816,6 +4991,91 @@ local loadTalk
 
 		section("BẢN ĐỒ")
 		switch("Bật map", "mapOn")
+		switch("Chạm map để đi", "mapTap")
+		switch("Nút trên map", "mapButtons")
+		switch("Vệt đường đi", "mapTrail")
+		switch("Đánh dấu chỗ chết", "mapDeath")
+
+		section("ĐIỂM ĐÁNH DẤU")
+		;(function()
+			local list, listKey, renderMarks = nil, nil, nil
+			local function here()
+				local mine = 0
+				for _, mark in cfg.marks do
+					if mark.place == game.PlaceId then mine += 1 end
+				end
+				return mine
+			end
+			button(item(28), "+ Lưu chỗ đang đứng", UDim2.new(), UDim2.fromScale(1, 1), GREEN:Lerp(BG, 0.35), function()
+				local _, hum, root = getBody()
+				if not root then return end
+				if here() >= 8 then modes.toast("Tối đa 8 điểm mỗi map") return end
+				local function taken(name)
+					for _, mark in cfg.marks do
+						if mark.place == game.PlaceId and mark.name == name then return true end
+					end
+					return false
+				end
+				local number = 1
+				while taken("Điểm " .. number) do number += 1 end
+				local at = root.Position
+				table.insert(cfg.marks, {
+					name = "Điểm " .. number, place = game.PlaceId,
+					x = math.floor(at.X * 10) / 10, y = math.floor((at.Y - legHeight(hum, root)) * 10) / 10, z = math.floor(at.Z * 10) / 10,
+				})
+				if #cfg.marks > 24 then table.remove(cfg.marks, 1) end
+				renderMarks()
+				save()
+				modes.toast("Đã lưu điểm")
+			end)
+			label(item(14), "Tối đa 8 điểm mỗi map", { Size = UDim2.fromScale(1, 1), TextColor3 = MUTED, TextSize = 10 })
+			list = item(0)
+			list.AutomaticSize = Enum.AutomaticSize.Y
+			new("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, list)
+
+			function renderMarks()
+				local parts = {}
+				for _, mark in cfg.marks do
+					if mark.place == game.PlaceId then table.insert(parts, mark.name .. ";" .. mark.x .. ";" .. mark.z) end
+				end
+				local key = table.concat(parts, "|")
+				if key == listKey then return end
+				listKey = key
+				for _, child in list:GetChildren() do
+					if child:IsA("Frame") then child:Destroy() end
+				end
+				local number = 0
+				for _, mark in cfg.marks do
+					if mark.place ~= game.PlaceId then continue end
+					number += 1
+					local r = new("Frame", { Size = UDim2.fromOffset(214, 24), BackgroundTransparency = 1, LayoutOrder = number }, list)
+					local tag = label(r, tostring(number), { Size = UDim2.fromOffset(20, 20), Position = UDim2.fromOffset(0, 2),
+						BackgroundTransparency = 0, BackgroundColor3 = Color3.fromRGB(120, 255, 140), TextColor3 = BG,
+						Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center })
+					round(tag, 10)
+					local box = new("TextBox", { Position = UDim2.fromOffset(24, 0), Size = UDim2.fromOffset(122, 24), BackgroundColor3 = FIELD,
+						BorderSizePixel = 0, TextColor3 = TEXT, Font = Enum.Font.GothamMedium, TextSize = 11, ClearTextOnFocus = false,
+						ClipsDescendants = true, Text = mark.name }, r)
+					round(box, 6)
+					box.FocusLost:Connect(function()
+						mark.name = box.Text:sub(1, 30)
+						save()
+					end)
+					button(r, "Đi", UDim2.fromOffset(150, 0), UDim2.fromOffset(36, 24), ACCENT, function()
+						modes.walkPoint(Vector3.new(mark.x, mark.y, mark.z))
+					end)
+					button(r, "✕", UDim2.fromOffset(190, 0), UDim2.fromOffset(24, 24), RED:Lerp(BG, 0.3), function()
+						local index = table.find(cfg.marks, mark)
+						if index then table.remove(cfg.marks, index) end
+						renderMarks()
+						save()
+					end)
+				end
+			end
+			table.insert(refreshers, renderMarks) -- vẽ lại sau khi tải dữ liệu đã lưu
+		end)()
+
+		section("KHUNG MAP")
 		slider("Cỡ khung", "mapSize", 1, 100, 1, "%")
 
 		section("KIỂU KHUNG")
@@ -5048,11 +5308,14 @@ local loadTalk
 
 			local function nearestNpc(root)
 				local best, distance = nil, cfg.useRange
+				for _, model in CollectionService:GetTagged("NPC") do
+					if model:IsA("Model") then npcs[model] = true end
+				end
 				for model in npcs do
 					if not model:IsDescendantOf(workspace) or Players:GetPlayerFromCharacter(model) then continue end
 					local hum = model:FindFirstChildOfClass("Humanoid")
 					if hum and hum.Health <= 0 then continue end
-					local part = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+					local part = partOf(model) -- nhận cả NPC thiếu HumanoidRootPart, giống map
 					local d = part and (part.Position - root.Position).Magnitude
 					if d and d <= distance then best, distance = part, d end
 				end
@@ -5077,7 +5340,11 @@ local loadTalk
 						task.wait(0.3)
 						tool = char:FindFirstChildOfClass("Tool")
 					end
-					if tool and tool.Parent == char then activate(tool, root, nearestNpc(root)) end
+					if tool and tool.Parent == char then
+						activate(tool, root, nearestNpc(root))
+					else
+						modes.toast("Không có tool")
+					end
 				end)
 			end
 			function modes.unequip()
@@ -5155,6 +5422,59 @@ local loadTalk
 					end
 				end
 			end)
+		end)()
+
+		---- nút ngay trên map: phóng to, thu nhỏ, mở map lớn
+		;(function()
+			local stack = new("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 4, 1, -4), Size = UDim2.fromOffset(26, 84), BackgroundTransparency = 1, ZIndex = 9 }, holder)
+			modes.mapStack = stack
+			for i, spec in { { "+", -10 }, { "−", 10 }, { "□", 0 } } do
+				local b = new("TextButton", {
+					Position = UDim2.fromOffset(0, (i - 1) * 29), Size = UDim2.fromOffset(26, 26), BackgroundColor3 = BG,
+					BackgroundTransparency = 0.2, BorderSizePixel = 0, Text = spec[1], TextColor3 = TEXT,
+					Font = Enum.Font.GothamBold, TextSize = 16, ZIndex = 9,
+				}, stack)
+				round(b, 8)
+				b.Activated:Connect(function()
+					if spec[2] == 0 then
+						bigMap = not bigMap
+					else
+						cfg.mapRange = math.clamp(cfg.mapRange + spec[2], 20, 300)
+						changed("mapRange")
+					end
+				end)
+			end
+			RunService.Heartbeat:Connect(function()
+				stack.Visible = cfg.mapButtons == true and not editing and side >= 100
+				if not cfg.mapOn then bigMap = false end
+			end)
+		end)()
+
+		---- nút nhanh ở tab Di chuyển
+		;(function()
+			local function quick(name, key, x)
+				local b = button(movePage, "", UDim2.fromOffset(x, 194), UDim2.fromOffset(105, 28), FIELD, function()
+					cfg[key] = not cfg[key]
+					changed(key)
+				end)
+				table.insert(refreshers, function()
+					b.Text = name .. ": " .. tostring(cfg[key] == true)
+					b.BackgroundColor3 = cfg[key] and GREEN:Lerp(BG, 0.5) or FIELD
+				end)
+			end
+			quick("Map", "mapOn", 8)
+			quick("Tool", "useOn", 117)
+			for i, spec in { { "Đi dạo", "normal" }, { "Đứng yên", "stay" }, { "Chỗ lưu", "back" } } do
+				button(movePage, spec[1], UDim2.fromOffset(8 + (i - 1) * 72, 227), UDim2.fromOffset(70, 28), FIELD, function()
+					modes.set(spec[2])
+					if spec[2] == "normal" then -- đi dạo thì thôi obby / maze
+						obbyOn, obbyButton.Text = false, "false"
+						mazeOn, mazeButton.Text = false, "false"
+						moveVersion += 1
+						save()
+					end
+				end)
+			end
 		end)()
 
 		---- CHỈNH BỐ CỤC: khóa camera, kéo thả, Lưu / Đặt lại / Hủy
@@ -5376,6 +5696,22 @@ end)()
 ---------------- NGÔN NGỮ ----------------
 ;(function()
 	local EN = { -- khớp nguyên câu
+		["Nút trên map"] = "Buttons on map",
+		["Đã lưu điểm"] = "Marker saved",
+		["Đang đi tới điểm"] = "Walking there",
+		["Vệt đường đi"] = "Walk trail",
+		["Đánh dấu chỗ chết"] = "Mark death spot",
+		["ĐIỂM ĐÁNH DẤU"] = "MARKERS",
+		["+ Lưu chỗ đang đứng"] = "+ Save where I stand",
+		["Tối đa 8 điểm mỗi map"] = "Max 8 markers per map",
+		["Đi"] = "Go",
+		["KHUNG MAP"] = "MAP FRAME",
+		["Chạm map để đi"] = "Tap map to walk",
+		["Đi dạo"] = "Wander",
+		["Chỗ lưu"] = "Saved spot",
+		["Không có tool"] = "No tool",
+		["Bật BOT trước đã"] = "Turn BOT on first",
+		["Di chuyển đang false"] = "Movement is false",
 		["DÙNG TOOL"] = "USE TOOL",
 		["Tự dùng tool"] = "Auto use tool",
 		["Khi nào dùng"] = "Use when",
@@ -5642,7 +5978,7 @@ end)()
 		end)
 		show(o)
 	end
-	local roots = { frame, player.PlayerGui:WaitForChild("AIMapGui"), player.PlayerGui:WaitForChild("AIEditGui") }
+	local roots = { gui, player.PlayerGui:WaitForChild("AIMapGui"), player.PlayerGui:WaitForChild("AIEditGui") }
 	for _, root in roots do
 		for _, o in root:GetDescendants() do watch(o) end
 		root.DescendantAdded:Connect(function(o) task.defer(watch, o) end)
